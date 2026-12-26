@@ -276,9 +276,7 @@ impl MarkovChain {
         let n = self.tm.n;
         let mu: f64 = pi.iter().enumerate().map(|(i, p)| p * i as f64).sum();
         // (I - P + 1π) g = f - μ
-        let system = DMatrix::from_fn(n, n, |i, j| {
-            f64::from(i == j) - self.tm.data[i][j] + pi[j]
-        });
+        let system = DMatrix::from_fn(n, n, |i, j| f64::from(i == j) - self.tm.data[i][j] + pi[j]);
         let g = system
             .lu()
             .solve(&DVector::from_fn(n, |i, _| i as f64 - mu))?;
@@ -409,9 +407,7 @@ pub fn birkhoff_bound(pi: &[f64], f: &[f64], eps: f64, delta: f64) -> Option<f64
 }
 
 fn is_distribution(p: &[f64]) -> bool {
-    !p.is_empty()
-        && p.iter().all(|x| *x >= 0.0)
-        && (p.iter().sum::<f64>() - 1.0).abs() < 1e-9
+    !p.is_empty() && p.iter().all(|x| *x >= 0.0) && (p.iter().sum::<f64>() - 1.0).abs() < 1e-9
 }
 
 /// Fraction of time spent in each of `n_states` (at most 64) states.
@@ -607,7 +603,8 @@ mod tests {
                 0.0, 0.0, 0.0, 1.0, //
                 1.0, 0.0, 0.0, 0.0, //
             ],
-        ).unwrap()
+        )
+        .unwrap()
     }
 
     /// Reducible 2-state chain.
@@ -801,10 +798,7 @@ mod tests {
     fn test_is_ergodic_periodic_3() {
         let mc = periodic_3();
         let (ok, _reason) = mc.is_ergodic();
-        assert!(
-            !ok,
-            "periodic/reducible chain should not be ergodic"
-        );
+        assert!(!ok, "periodic/reducible chain should not be ergodic");
     }
 
     // ------------------------------------------------------------------
@@ -1094,9 +1088,7 @@ mod tests {
         // Verify nalgebra can construct matrices from our data
         let n = 2_usize;
         let mc = simple_ergodic_2();
-        let flat: Vec<f64> = (0..n * n)
-            .map(|idx| mc.tm.data[idx / n][idx % n])
-            .collect();
+        let flat: Vec<f64> = (0..n * n).map(|idx| mc.tm.data[idx / n][idx % n]).collect();
         let m = DMatrix::from_row_slice(n, n, &flat);
         assert!((m[(0, 0)] - 0.7).abs() < 1e-12);
         assert!((m[(1, 1)] - 0.6).abs() < 1e-12);

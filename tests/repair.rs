@@ -10,7 +10,13 @@ fn random_chain(seed: &mut u64, n: usize) -> (Vec<f64>, MarkovChain) {
     let mut p = Vec::new();
     for i in 0..n {
         let mut row: Vec<f64> = (0..n)
-            .map(|_| if next() % 2 == 0 { 0.0 } else { (next() % 9 + 1) as f64 })
+            .map(|_| {
+                if next() % 2 == 0 {
+                    0.0
+                } else {
+                    (next() % 9 + 1) as f64
+                }
+            })
             .collect();
         if row.iter().sum::<f64>() == 0.0 {
             row[(i + 1) % n] = 1.0;
