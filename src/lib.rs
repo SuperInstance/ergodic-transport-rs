@@ -2,6 +2,9 @@
 //! mixing time, a bound on the error of a time average, simulation, and the
 //! 1-D Wasserstein distance between histograms.
 
+// Index loops read best for small fixed-size matrices.
+#![allow(clippy::needless_range_loop)]
+
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
