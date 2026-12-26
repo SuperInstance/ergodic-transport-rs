@@ -1,8 +1,12 @@
 [package]
 license = "MIT"
 name = "ergodic-transport"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+description = "Markov chains up to 64 states: stationary distribution, ergodicity, mixing time, error bounds, and 1-D Wasserstein distance"
+repository = "https://github.com/SuperInstance/ergodic-transport-rs"
+readme = "README.md"
+exclude = ["AGENT.md", "memory/", "target/", ".github/"]
 
 [dependencies]
 nalgebra = "0.33"

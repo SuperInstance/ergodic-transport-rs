@@ -6,12 +6,29 @@
 
 ---
 
+Markov chains with up to 64 states: stationary distribution, ergodicity, mixing time, a bound on how far a time average can stray, simulation, and the Wasserstein distance between histograms on a line (not general optimal transport).
+
+## Install
+
+```sh
+cargo add ergodic-transport
+```
+
 ## Quick Start
 
-```bash
-git clone https://github.com/SuperInstance/ergodic-transport-rs
-cd ergodic-transport-rs
+```rust
+use ergodic_transport::MarkovChain;
+
+let chain = MarkovChain::from_flat(2, &[0.7, 0.3, 0.4, 0.6]).expect("rows sum to 1");
+let pi = chain.stationary_distribution().expect("one closed class");
+assert!((pi[0] - 4.0 / 7.0).abs() < 1e-12);
+assert!(chain.is_ergodic().0);
+assert_eq!(chain.mixing_time(0.05, 1000), Some(2));
 ```
+
+## Version history
+
+See [CHANGELOG.md](CHANGELOG.md). Current release: see crates.io.
 
 ## About
 

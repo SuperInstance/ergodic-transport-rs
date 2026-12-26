@@ -1,28 +1,19 @@
-//! # Ergodic Transport — Rust Port
-//!
-//! Rust implementation of the ergodic transport C library.
-//! Provides Markov chain analysis, ergodic theory utilities,
-//! budget planning, and control tools.
-//!
-//! ## Audit Fixes over C Original
-//!
-//! - **Persistent RNG**: `MarkovChain` holds its own `rng` field (`rand::rngs::SmallRng`),
-//!   seeded at construction or by `seed()`.  No global mutable state.
-//! - **`is_ergodic` uses BFS + GCD period**: correct textbook check for
-//!   irreducibility (bidirectional BFS) and aperiodicity (GCD of cycle lengths
-//!   through any state via BFS distance).
-//! - **`stationary_distribution`**: power method on the *transpose* (correct).
-//! - **`birkhoff_bound`**: N ≥ var / (ε² × δ), ceiling'd.
-//! - **`budget_safety_margin`**: returns `mixing_time × std_cost`.
-//! - **`wasserstein_distance`**: W₁ via CDF difference on ordered states 0..n-1.
-//! - **`lqr_control`**: returns optimal budget allocation using a simple proportional
-//!   controller with non-negativity clamp.
+//! Small Markov chains (up to 64 states): stationary distribution, ergodicity,
+//! mixing time, a bound on the error of a time average, simulation, and the
+//! 1-D Wasserstein distance between histograms.
 
-use nalgebra::DMatrix;
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
+use nalgebra::{DMatrix, DVector};
 use rand::prelude::*;
 use rand::rngs::SmallRng;
 
 pub const MAX_STATES: usize = 64;
+/// Longest trajectory or number of mixing steps computed.
+pub const MAX_STEPS: usize = 10_000_000;
+const MAX_MIXING_STEPS: usize = 100_000;
 
 /// A row-stochastic transition matrix.
 ///
@@ -63,22 +54,31 @@ impl Default for MarkovChain {
 impl MarkovChain {
     /// Build a chain from a flat row-major slice of length `n×n`.
     ///
-    /// # Panics
-    ///
-    /// Panics if `n > MAX_STATES` or the slice length is less than `n*n`.
-    pub fn from_flat(n: usize, flat: &[f64]) -> Self {
-        assert!(n <= MAX_STATES, "n={} exceeds MAX_STATES={}", n, MAX_STATES);
-        assert!(flat.len() >= n * n, "flat slice too short");
+    /// Returns `None` unless `1 ≤ n ≤ 64`, the length is `n×n`, and every row
+    /// is non-negative and sums to 1 (within 1e-9).
+    pub fn from_flat(n: usize, flat: &[f64]) -> Option<Self> {
+        if n == 0 || n > MAX_STATES || flat.len() != n * n {
+            return None;
+        }
         let mut data = [[0.0_f64; MAX_STATES]; MAX_STATES];
         for i in 0..n {
-            for j in 0..n {
-                data[i][j] = flat[i * n + j];
-            }
+            data[i][..n].copy_from_slice(&flat[i * n..(i + 1) * n]);
         }
-        Self {
+        let chain = Self {
             tm: TransitionMatrix { n, data },
             rng: SmallRng::from_entropy(),
-        }
+        };
+        chain.is_valid().then_some(chain)
+    }
+
+    /// Whether the matrix (which can be edited directly) is still stochastic.
+    pub fn is_valid(&self) -> bool {
+        let n = self.tm.n;
+        (1..=MAX_STATES).contains(&n)
+            && self.tm.data[..n].iter().all(|row| {
+                row[..n].iter().all(|p| *p >= 0.0 && p.is_finite())
+                    && (row[..n].iter().sum::<f64>() - 1.0).abs() < 1e-9
+            })
     }
 
     /// Create a new chain with a zero matrix (useful for tests that overwrite).
@@ -108,55 +108,58 @@ impl MarkovChain {
     }
 
     // ------------------------------------------------------------------
-    // Stationary distribution (power iteration, using transpose)
+    // Stationary distribution
     // ------------------------------------------------------------------
 
-    /// Compute the stationary distribution via power iteration on the
-    /// transpose of the transition matrix.
+    /// The stationary distribution, by state elimination
+    /// (Grassmann-Taksar-Heyman). Transient states get 0.
     ///
-    /// Returns `None` if the iteration does not converge within 100 000 steps.
+    /// `None` if the matrix is not stochastic or the chain has more than one
+    /// closed class, so that there is no single answer.
     pub fn stationary_distribution(&self) -> Option<Vec<f64>> {
-        let n = self.tm.n;
-        if n == 0 {
+        if !self.is_valid() {
             return None;
         }
-        // Build transpose: T[j][i] = P[i][j]
-        let mut tr = [[0.0_f64; MAX_STATES]; MAX_STATES];
-        for i in 0..n {
-            for j in 0..n {
-                tr[j][i] = self.tm.data[i][j];
-            }
+        let n = self.tm.n;
+        let reach: Vec<_> = (0..n).map(|i| bfs_reachable(&self.tm, i)).collect();
+        // A state is recurrent if everything it reaches can come back.
+        let recurrent: Vec<usize> = (0..n)
+            .filter(|&i| (0..n).all(|j| !reach[i][j] || reach[j][i]))
+            .collect();
+        let first = *recurrent.first()?;
+        if recurrent.iter().any(|&j| !reach[first][j]) {
+            return None;
         }
-
-        // Initialise uniform
-        let mut pi = vec![1.0 / n as f64; n];
-
-        for _iter in 0..100_000 {
-            // pi * P^T  (row vector * transpose matrix)
-            let mut new_pi = vec![0.0; n];
-            for j in 0..n {
-                for i in 0..n {
-                    new_pi[j] += pi[i] * tr[j][i]; // = pi[i] * P[i][j]
-                }
-            }
-
-            // Normalise
-            let sum: f64 = new_pi.iter().sum();
-            if sum == 0.0 {
+        let m = recurrent.len();
+        let mut a: Vec<Vec<f64>> = recurrent
+            .iter()
+            .map(|&i| recurrent.iter().map(|&j| self.tm.data[i][j]).collect())
+            .collect();
+        for k in (1..m).rev() {
+            let out: f64 = a[k][..k].iter().sum();
+            if out <= 0.0 {
                 return None;
             }
-            for v in &mut new_pi {
-                *v /= sum;
-            }
-
-            // Convergence check (L1)
-            let diff: f64 = new_pi.iter().zip(&pi).map(|(a, b)| (a - b).abs()).sum();
-            pi = new_pi;
-            if diff < 1e-12 {
-                return Some(pi);
+            for i in 0..k {
+                a[i][k] /= out;
+                for j in 0..k {
+                    a[i][j] += a[i][k] * a[k][j];
+                }
             }
         }
-        None // did not converge
+        let mut weight = vec![1.0; m];
+        for k in 1..m {
+            weight[k] = (0..k).map(|i| weight[i] * a[i][k]).sum();
+        }
+        let total: f64 = weight.iter().sum();
+        if !total.is_finite() {
+            return None;
+        }
+        let mut pi = vec![0.0; n];
+        for (&state, w) in recurrent.iter().zip(&weight) {
+            pi[state] = w / total;
+        }
+        Some(pi)
     }
 
     // ------------------------------------------------------------------
@@ -170,6 +173,9 @@ impl MarkovChain {
         let n = self.tm.n;
         if n == 0 {
             return (false, "chain has no states".into());
+        }
+        if !self.is_valid() {
+            return (false, "not a stochastic matrix".into());
         }
 
         // --- 1. Irreducibility ---
@@ -220,31 +226,30 @@ impl MarkovChain {
     // Mixing time
     // ------------------------------------------------------------------
 
-    /// Mixing time: smallest `k` such that `‖πₖ - π‖_TV < ε`, starting from
-    /// state 0.  Returns `None` if not converged within `max_iter` steps.
-    ///
-    /// Uses total variation distance = ½·L1.
+    /// Mixing time: smallest `k ≥ 1` such that `‖Pᵏ(s,·) - π‖_TV < ε` for
+    /// every start state `s`. `None` if there is no single π, or it takes more
+    /// than `max_iter` (at most 100 000) steps.
     pub fn mixing_time(&self, epsilon: f64, max_iter: usize) -> Option<usize> {
         let pi = self.stationary_distribution()?;
         let n = self.tm.n;
-        let mut dist = vec![0.0; n];
-        dist[0] = 1.0;
+        let mut rows: Vec<Vec<f64>> = (0..n).map(|i| self.tm.data[i][..n].to_vec()).collect();
 
-        for k in 0..max_iter {
-            // dist * P
-            let mut new_dist = vec![0.0; n];
-            for j in 0..n {
-                for i in 0..n {
-                    new_dist[j] += dist[i] * self.tm.data[i][j];
-                }
+        for k in 1..=max_iter.min(MAX_MIXING_STEPS) {
+            let worst = rows
+                .iter()
+                .map(|row| row.iter().zip(&pi).map(|(a, b)| (a - b).abs()).sum::<f64>() * 0.5)
+                .fold(0.0, f64::max);
+            if worst < epsilon {
+                return Some(k);
             }
-            dist = new_dist;
-
-            // TV distance
-            let tv: f64 = dist.iter().zip(&pi).map(|(a, b)| (a - b).abs()).sum::<f64>()
-                * 0.5;
-            if tv < epsilon {
-                return Some(k + 1);
+            for row in &mut rows {
+                let mut next = vec![0.0; n];
+                for (i, &mass) in row.iter().enumerate() {
+                    for j in 0..n {
+                        next[j] += mass * self.tm.data[i][j];
+                    }
+                }
+                *row = next;
             }
         }
         None
@@ -254,32 +259,42 @@ impl MarkovChain {
     // Birkhoff / Chebyshev bound
     // ------------------------------------------------------------------
 
-    /// Given a function `f` over states and its stationary distribution,
-    /// compute `N` such that `N` samples guarantee `P(|avg - μ| ≥ ε) ≤ δ`.
+    /// A number of steps `N` after which the time average of the state index
+    /// is within `ε` of its stationary mean except with probability at most
+    /// `δ`, from any start state.
     ///
-    /// Uses the Chebyshev-like bound:  N ≥ var(f) / (ε² × δ).
+    /// Chebyshev's inequality on the martingale decomposition: with `g` solving
+    /// `g - Pg = f - μ`, the mean square error is at most `(√(N·v) + R)² / N²`,
+    /// where `v` is the largest one-step variance of `g` and `R` its range.
+    /// It is an upper bound and often far larger than needed. `None` if `ε` or
+    /// `δ` is not positive, or there is no single stationary distribution.
     pub fn birkhoff_bound(&self, epsilon: f64, delta: f64) -> Option<f64> {
-        if epsilon <= 0.0 || delta <= 0.0 {
+        if !(epsilon > 0.0 && delta > 0.0) {
             return None;
         }
-        // Compute stationary mean & variance of the cost f(i) = i
-        // (We use the state index as the cost function — same as C default.)
         let pi = self.stationary_distribution()?;
         let n = self.tm.n;
-        let f: Vec<f64> = (0..n).map(|i| i as f64).collect();
-
-        let mu: f64 = pi.iter().zip(&f).map(|(p, &x)| p * x).sum();
-        let var: f64 = pi
-            .iter()
-            .zip(&f)
-            .map(|(p, &x)| {
-                let d = x - mu;
-                p * d * d
+        let mu: f64 = pi.iter().enumerate().map(|(i, p)| p * i as f64).sum();
+        // (I - P + 1π) g = f - μ
+        let system = DMatrix::from_fn(n, n, |i, j| {
+            f64::from(i == j) - self.tm.data[i][j] + pi[j]
+        });
+        let g = system
+            .lu()
+            .solve(&DVector::from_fn(n, |i, _| i as f64 - mu))?;
+        let v = (0..n)
+            .map(|i| {
+                let mean: f64 = (0..n).map(|j| self.tm.data[i][j] * g[j]).sum();
+                (0..n)
+                    .map(|j| self.tm.data[i][j] * (g[j] - mean).powi(2))
+                    .sum::<f64>()
             })
-            .sum();
-
-        let n_ = var / (epsilon * epsilon * delta);
-        Some(n_.ceil())
+            .fold(0.0, f64::max);
+        let range = g.max() - g.min();
+        let t = epsilon * delta.sqrt();
+        let root = (v.sqrt() + (v + 4.0 * t * range).sqrt()) / (2.0 * t);
+        let steps = (root * root).ceil().max(1.0);
+        steps.is_finite().then_some(steps)
     }
 
     // ------------------------------------------------------------------
@@ -288,7 +303,8 @@ impl MarkovChain {
 
     /// Extra budget needed for the mixing period beyond stationary prediction.
     ///
-    /// Returns `mixing_time × std_cost`, which has dimensions `[steps] × [cost] = [cost]`.
+    /// Returns `mixing_time × std_cost`. This is a rule of thumb, not a
+    /// guarantee.
     pub fn budget_safety_margin(&self, epsilon: f64) -> Option<f64> {
         let mixing = self.mixing_time(epsilon, 10_000)?;
         let pi = self.stationary_distribution()?;
@@ -314,30 +330,32 @@ impl MarkovChain {
 
     /// Simulate `N` steps starting from state `s0`.
     ///
-    /// # Audit note
-    ///
-    /// The RNG is *not* reset between calls, so repeated calls produce
-    /// different trajectories.  Call `seed()` for deterministic control.
-    pub fn simulate(&mut self, s0: usize, n_steps: usize) -> Vec<usize> {
+    /// `None` if the matrix is not stochastic, `s0` is not a state, or
+    /// `n_steps` is above [`MAX_STEPS`]. The RNG is not reset between calls;
+    /// call `seed()` for repeatable runs.
+    pub fn simulate(&mut self, s0: usize, n_steps: usize) -> Option<Vec<usize>> {
         let n = self.tm.n;
+        if !self.is_valid() || s0 >= n || n_steps > MAX_STEPS {
+            return None;
+        }
         let mut state = s0;
         let mut traj = Vec::with_capacity(n_steps);
 
         for _ in 0..n_steps {
             traj.push(state);
             let r: f64 = self.rng.gen();
+            let row = &self.tm.data[state][..n];
             let mut cum = 0.0;
-            let mut next = state;
-            for j in 0..n {
-                cum += self.tm.data[state][j];
-                if r <= cum {
-                    next = j;
-                    break;
-                }
-            }
-            state = next;
+            state = row
+                .iter()
+                .position(|p| {
+                    cum += p;
+                    r < cum
+                })
+                // Rounding can leave the sum just under 1.
+                .or_else(|| row.iter().rposition(|p| *p > 0.0))?;
         }
-        traj
+        Some(traj)
     }
 }
 
@@ -345,128 +363,130 @@ impl MarkovChain {
 // Free functions
 // ===========================================================================
 
-/// Time average: `(1/N) ∑ f(trajectory[t])`.
-pub fn ergodic_time_average(trajectory: &[usize], f: &[f64]) -> f64 {
-    let sum: f64 = trajectory.iter().map(|&s| f[s]).sum();
-    sum / trajectory.len() as f64
+/// Time average `(1/N) ∑ f(trajectory[t])`. `None` for an empty trajectory or a
+/// state with no `f`.
+pub fn ergodic_time_average(trajectory: &[usize], f: &[f64]) -> Option<f64> {
+    let sum = trajectory
+        .iter()
+        .try_fold(0.0, |sum, &s| Some(sum + f.get(s)?))?;
+    finite(sum / trajectory.len() as f64)
+}
+
+fn finite(x: f64) -> Option<f64> {
+    x.is_finite().then_some(x)
+}
+
+/// `∑ a_i · b_i` for two lists of the same non-zero length.
+fn weighted(a: &[f64], b: &[f64]) -> Option<f64> {
+    if a.is_empty() || a.len() != b.len() {
+        return None;
+    }
+    finite(a.iter().zip(b).map(|(a, b)| a * b).sum())
 }
 
 /// Ensemble average: `∑ π_i · f(i)`.
-pub fn ergodic_ensemble_average(pi: &[f64], f: &[f64]) -> f64 {
-    pi.iter().zip(f).map(|(p, &x)| p * x).sum()
+pub fn ergodic_ensemble_average(pi: &[f64], f: &[f64]) -> Option<f64> {
+    weighted(pi, f)
 }
 
-/// Check ergodicity: `|time_avg - ensemble_avg| < tolerance`.
-pub fn ergodic_check(
-    trajectory: &[usize],
-    f: &[f64],
-    pi: &[f64],
-    tolerance: f64,
-) -> bool {
-    let ta = ergodic_time_average(trajectory, f);
-    let ea = ergodic_ensemble_average(pi, f);
-    (ta - ea).abs() < tolerance
+/// Whether `|time_avg - ensemble_avg| < tolerance`; `None` if either is unknown.
+pub fn ergodic_check(trajectory: &[usize], f: &[f64], pi: &[f64], tolerance: f64) -> Option<bool> {
+    let time = ergodic_time_average(trajectory, f)?;
+    let ensemble = ergodic_ensemble_average(pi, f)?;
+    Some((time - ensemble).abs() < tolerance)
 }
 
-/// Birkhoff/Chebyshev bound for a given empirical distribution.
-///
-/// N ≥ var_f(p) / (ε² × δ)
+/// Chebyshev bound for **independent** samples from `pi`: `N ≥ var / (ε² δ)`.
+/// Samples from a Markov chain are not independent; for those use
+/// [`MarkovChain::birkhoff_bound`].
 pub fn birkhoff_bound(pi: &[f64], f: &[f64], eps: f64, delta: f64) -> Option<f64> {
-    if eps <= 0.0 || delta <= 0.0 {
+    if !(eps > 0.0 && delta > 0.0) || !is_distribution(pi) {
         return None;
     }
-    let mu: f64 = pi.iter().zip(f).map(|(p, &x)| p * x).sum();
-    let var: f64 = pi
-        .iter()
-        .zip(f)
-        .map(|(p, &x)| {
-            let d = x - mu;
-            p * d * d
-        })
-        .sum();
-    let n_ = var / (eps * eps * delta);
-    Some(n_.ceil())
+    let mu = weighted(pi, f)?;
+    let var: f64 = pi.iter().zip(f).map(|(p, &x)| p * (x - mu).powi(2)).sum();
+    finite((var / (eps * eps * delta)).ceil())
 }
 
-/// Occupation measure: `mu[i] = fraction of time spent in state i`.
-pub fn occupation_measure(trajectory: &[usize], n_states: usize) -> Vec<f64> {
+fn is_distribution(p: &[f64]) -> bool {
+    !p.is_empty()
+        && p.iter().all(|x| *x >= 0.0)
+        && (p.iter().sum::<f64>() - 1.0).abs() < 1e-9
+}
+
+/// Fraction of time spent in each of `n_states` (at most 64) states.
+pub fn occupation_measure(trajectory: &[usize], n_states: usize) -> Option<Vec<f64>> {
+    if trajectory.is_empty() || n_states > MAX_STATES {
+        return None;
+    }
     let mut counts = vec![0.0_f64; n_states];
     for &s in trajectory {
-        counts[s] += 1.0;
+        *counts.get_mut(s)? += 1.0;
     }
     let total = trajectory.len() as f64;
-    for c in &mut counts {
-        *c /= total;
+    counts.iter_mut().for_each(|c| *c /= total);
+    Some(counts)
+}
+
+/// Wasserstein-1 distance between two distributions over points `0..n` on a
+/// line, one unit apart. `None` unless both have the same length, are
+/// non-negative and sum to 1.
+pub fn wasserstein_distance(mu: &[f64], nu: &[f64]) -> Option<f64> {
+    if mu.len() != nu.len() || !is_distribution(mu) || !is_distribution(nu) {
+        return None;
     }
-    counts
+    let mut gap = 0.0;
+    Some(
+        mu.iter()
+            .zip(nu)
+            .map(|(a, b)| {
+                gap += a - b;
+                f64::abs(gap)
+            })
+            .sum(),
+    )
 }
 
-/// Wasserstein-1 distance via CDF (states are ordered 0..n-1).
-pub fn wasserstein_distance(mu: &[f64], nu: &[f64]) -> f64 {
-    let mut dist = 0.0;
-    let mut cdf_mu = 0.0;
-    let mut cdf_nu = 0.0;
-    for i in 0..mu.len().min(nu.len()) {
-        cdf_mu += mu[i];
-        cdf_nu += nu[i];
-        dist += (cdf_mu - cdf_nu).abs();
-    }
-    dist
+/// W1 distance between empirical occupation and stationary distribution.
+pub fn consumption_drift(trajectory: &[usize], pi: &[f64]) -> Option<f64> {
+    wasserstein_distance(&occupation_measure(trajectory, pi.len())?, pi)
 }
 
-/// Drift: W1 distance between empirical occupation and stationary distribution.
-pub fn consumption_drift(trajectory: &[usize], pi: &[f64]) -> f64 {
-    let mu = occupation_measure(trajectory, pi.len());
-    wasserstein_distance(&mu, pi)
+/// Control correction: `-(current_mu[i] - target_pi[i]) * cost[i]`. `None`
+/// unless all three have the same length.
+pub fn control_correction(current_mu: &[f64], target_pi: &[f64], cost: &[f64]) -> Option<Vec<f64>> {
+    let n = cost.len();
+    (current_mu.len() == n && target_pi.len() == n).then(|| {
+        (0..n)
+            .map(|i| -(current_mu[i] - target_pi[i]) * cost[i])
+            .collect()
+    })
 }
 
-/// Control correction: `correction[i] = -(current_mu[i] - target_pi[i]) * cost[i]`.
-pub fn control_correction(
-    current_mu: &[f64],
-    target_pi: &[f64],
-    cost: &[f64],
-) -> Vec<f64> {
-    let n = current_mu.len().min(target_pi.len()).min(cost.len());
-    let mut corr = Vec::with_capacity(n);
-    for i in 0..n {
-        let deviation = current_mu[i] - target_pi[i];
-        corr.push(-deviation * cost[i]);
-    }
-    corr
+/// One step of a proportional controller (despite the name, not LQR):
+/// `max(0, allocation[i] - gain * (allocation[i] - target[i] * cost[i]))`.
+/// `None` unless all three lists have the same length.
+pub fn lqr_step(allocation: &[f64], target: &[f64], cost: &[f64], gain: f64) -> Option<Vec<f64>> {
+    let n = cost.len();
+    (allocation.len() == n && target.len() == n && gain.is_finite()).then(|| {
+        (0..n)
+            .map(|i| {
+                let error = allocation[i] - target[i] * cost[i];
+                (allocation[i] - gain * error).max(0.0)
+            })
+            .collect()
+    })
 }
 
-/// Simple LQR step: proportional controller.
-///
-/// `result[i] = max(0, allocation[i] - gain * (allocation[i] - target[i] * cost[i]))`
-pub fn lqr_step(
-    allocation: &[f64],
-    target: &[f64],
-    cost: &[f64],
-    gain: f64,
-) -> Vec<f64> {
-    let n = allocation.len().min(target.len()).min(cost.len());
-    let mut result = Vec::with_capacity(n);
-    for i in 0..n {
-        let error = allocation[i] - target[i] * cost[i];
-        let v = allocation[i] - gain * error;
-        result.push(if v < 0.0 { 0.0 } else { v });
-    }
-    result
+/// Predicted long-run consumption: `∑ π_i · resources[i]`.
+pub fn predict_consumption(pi: &[f64], resources: &[f64]) -> Option<f64> {
+    weighted(pi, resources)
 }
 
-/// Predict long-run consumption: `∑ π_i · resources[i]`.
-pub fn predict_consumption(pi: &[f64], resources: &[f64]) -> f64 {
-    pi.iter()
-        .zip(resources)
-        .map(|(p, &r)| p * r)
-        .sum()
-}
-
-/// Budget adequacy: total allocated - predicted consumption.
-pub fn budget_adequacy(allocation: &[f64], pi: &[f64], resources: &[f64]) -> f64 {
-    let total_alloc: f64 = allocation.iter().sum();
-    let predicted = predict_consumption(pi, resources);
-    total_alloc - predicted
+/// Total allocated minus predicted consumption.
+pub fn budget_adequacy(allocation: &[f64], pi: &[f64], resources: &[f64]) -> Option<f64> {
+    let total: f64 = allocation.iter().sum();
+    finite(total - predict_consumption(pi, resources)?)
 }
 
 // ===========================================================================
@@ -524,7 +544,7 @@ fn state_period(tm: &TransitionMatrix, s: usize) -> usize {
                     tail += 1;
                 } else {
                     // Cycle: u -> j, and we already know dist[j]
-                    let cycle_len = dist[u] + 1 + dist[j];
+                    let cycle_len = dist[u] + 1 - dist[j];
                     g = gcd(g, cycle_len);
                     if g == 1 {
                         return 1;
@@ -559,7 +579,6 @@ fn gcd(a: i32, b: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::EPSILON;
 
     // ------------------------------------------------------------------
     // Helpers
@@ -569,13 +588,13 @@ mod tests {
     fn simple_ergodic_2() -> MarkovChain {
         // P = [[0.7, 0.3], [0.4, 0.6]]
         // Irreducible + aperiodic (period 1)
-        MarkovChain::from_flat(2, &[0.7, 0.3, 0.4, 0.6])
+        MarkovChain::from_flat(2, &[0.7, 0.3, 0.4, 0.6]).unwrap()
     }
 
     /// A 3-state chain with period 2.
     fn periodic_3() -> MarkovChain {
         // 0 <-> 1, 2 unreachable → not irreducible
-        MarkovChain::from_flat(3, &[0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+        MarkovChain::from_flat(3, &[0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]).unwrap()
     }
 
     /// A 4-state deterministic cycle: 0 -> 1 -> 2 -> 3 -> 0  (period 4).
@@ -588,12 +607,12 @@ mod tests {
                 0.0, 0.0, 0.0, 1.0, //
                 1.0, 0.0, 0.0, 0.0, //
             ],
-        )
+        ).unwrap()
     }
 
     /// Reducible 2-state chain.
     fn reducible_2() -> MarkovChain {
-        MarkovChain::from_flat(2, &[0.5, 0.5, 0.0, 1.0])
+        MarkovChain::from_flat(2, &[0.5, 0.5, 0.0, 1.0]).unwrap()
     }
 
     // ------------------------------------------------------------------
@@ -602,22 +621,20 @@ mod tests {
 
     #[test]
     fn test_construction_flat() {
-        let mc = MarkovChain::from_flat(2, &[0.1, 0.9, 0.8, 0.2]);
+        let mc = MarkovChain::from_flat(2, &[0.1, 0.9, 0.8, 0.2]).unwrap();
         assert_eq!(mc.tm.n, 2);
         assert!((mc.tm.data[0][0] - 0.1).abs() < 1e-12);
         assert!((mc.tm.data[1][1] - 0.2).abs() < 1e-12);
     }
 
     #[test]
-    #[should_panic(expected = "exceeds MAX_STATES")]
     fn test_construction_too_many_states() {
-        MarkovChain::from_flat(100, &[0.0; 10000]);
+        assert!(MarkovChain::from_flat(100, &[0.0; 10000]).is_none());
     }
 
     #[test]
-    #[should_panic(expected = "flat slice too short")]
     fn test_construction_short_slice() {
-        MarkovChain::from_flat(5, &[1.0, 2.0]);
+        assert!(MarkovChain::from_flat(5, &[1.0, 2.0]).is_none());
     }
 
     #[test]
@@ -668,7 +685,7 @@ mod tests {
     #[test]
     fn test_stationary_3state() {
         // Uniform chain: P[i][j] = 1/3
-        let mc = MarkovChain::from_flat(3, &[1.0 / 3.0; 9]);
+        let mc = MarkovChain::from_flat(3, &[1.0 / 3.0; 9]).unwrap();
         let pi = mc.stationary_distribution().unwrap();
         for &v in &pi {
             assert!((v - 1.0 / 3.0).abs() < 1e-12);
@@ -688,14 +705,14 @@ mod tests {
     #[test]
     fn test_simulate_length() {
         let mut mc = simple_ergodic_2();
-        let traj = mc.simulate(0, 100);
+        let traj = mc.simulate(0, 100).unwrap();
         assert_eq!(traj.len(), 100);
     }
 
     #[test]
     fn test_simulate_all_valid_states() {
         let mut mc = simple_ergodic_2();
-        let traj = mc.simulate(0, 200);
+        let traj = mc.simulate(0, 200).unwrap();
         for &s in &traj {
             assert!(s < 2);
         }
@@ -704,7 +721,7 @@ mod tests {
     #[test]
     fn test_simulate_starts_at_s0() {
         let mut mc = simple_ergodic_2();
-        let traj = mc.simulate(1, 5);
+        let traj = mc.simulate(1, 5).unwrap();
         assert_eq!(traj[0], 1);
     }
 
@@ -712,9 +729,9 @@ mod tests {
     fn test_simulate_seed_determinism() {
         let mut mc = simple_ergodic_2();
         mc.seed(42);
-        let a = mc.simulate(0, 20);
+        let a = mc.simulate(0, 20).unwrap();
         mc.seed(42);
-        let b = mc.simulate(0, 20);
+        let b = mc.simulate(0, 20).unwrap();
         assert_eq!(a, b);
     }
 
@@ -722,9 +739,9 @@ mod tests {
     fn test_simulate_different_seeds_differ() {
         let mut mc = simple_ergodic_2();
         mc.seed(1);
-        let a = mc.simulate(0, 50);
+        let a = mc.simulate(0, 50).unwrap();
         mc.seed(999);
-        let b = mc.simulate(0, 50);
+        let b = mc.simulate(0, 50).unwrap();
         assert_ne!(a, b);
     }
 
@@ -732,8 +749,8 @@ mod tests {
     fn test_simulate_rng_persists_across_calls() {
         let mut mc = simple_ergodic_2();
         mc.seed(42);
-        let a = mc.simulate(0, 30);
-        let b = mc.simulate(0, 30);
+        let a = mc.simulate(0, 30).unwrap();
+        let b = mc.simulate(0, 30).unwrap();
         // Different trajectory because RNG advanced
         assert_ne!(a, b);
     }
@@ -868,7 +885,7 @@ mod tests {
     fn test_budget_safety_margin_more_mixing_larger_margin() {
         // A slow-mixing chain should have larger margin
         let fast = simple_ergodic_2();
-        let slow = MarkovChain::from_flat(2, &[0.999, 0.001, 0.001, 0.999]);
+        let slow = MarkovChain::from_flat(2, &[0.999, 0.001, 0.001, 0.999]).unwrap();
         let m_fast = fast.budget_safety_margin(0.01).unwrap();
         let m_slow = slow.budget_safety_margin(0.01).unwrap();
         assert!(m_slow >= m_fast);
@@ -882,7 +899,7 @@ mod tests {
     fn test_ergodic_time_average() {
         let traj = vec![0, 1, 0, 1];
         let f = vec![10.0, 20.0];
-        let avg = ergodic_time_average(&traj, &f);
+        let avg = ergodic_time_average(&traj, &f).unwrap();
         assert!((avg - 15.0).abs() < 1e-12);
     }
 
@@ -890,7 +907,7 @@ mod tests {
     fn test_ergodic_ensemble_average() {
         let pi = vec![0.8, 0.2];
         let f = vec![5.0, 10.0];
-        let avg = ergodic_ensemble_average(&pi, &f);
+        let avg = ergodic_ensemble_average(&pi, &f).unwrap();
         assert!((avg - 6.0).abs() < 1e-12);
     }
 
@@ -899,7 +916,7 @@ mod tests {
         let traj = vec![0, 1, 0, 1, 0, 1];
         let f = vec![1.0, 2.0];
         let pi = vec![0.5, 0.5];
-        assert!(ergodic_check(&traj, &f, &pi, 0.5));
+        assert!(ergodic_check(&traj, &f, &pi, 0.5).unwrap());
     }
 
     #[test]
@@ -907,7 +924,7 @@ mod tests {
         let traj = vec![0, 0, 0, 0];
         let f = vec![1.0, 100.0];
         let pi = vec![0.5, 0.5];
-        assert!(!ergodic_check(&traj, &f, &pi, 1.0));
+        assert!(!ergodic_check(&traj, &f, &pi, 1.0).unwrap());
     }
 
     // ------------------------------------------------------------------
@@ -916,13 +933,13 @@ mod tests {
 
     #[test]
     fn test_wasserstein_distance_identical() {
-        let d = wasserstein_distance(&[0.5, 0.5], &[0.5, 0.5]);
+        let d = wasserstein_distance(&[0.5, 0.5], &[0.5, 0.5]).unwrap();
         assert!((d - 0.0).abs() < 1e-12);
     }
 
     #[test]
     fn test_wasserstein_distance_different() {
-        let d = wasserstein_distance(&[1.0, 0.0], &[0.0, 1.0]);
+        let d = wasserstein_distance(&[1.0, 0.0], &[0.0, 1.0]).unwrap();
         assert!((d - 1.0).abs() < 1e-12);
     }
 
@@ -930,8 +947,8 @@ mod tests {
     fn test_wasserstein_distance_symmetric() {
         let a = &[0.3, 0.7];
         let b = &[0.6, 0.4];
-        let d1 = wasserstein_distance(a, b);
-        let d2 = wasserstein_distance(b, a);
+        let d1 = wasserstein_distance(a, b).unwrap();
+        let d2 = wasserstein_distance(b, a).unwrap();
         assert!((d1 - d2).abs() < 1e-12);
     }
 
@@ -940,7 +957,7 @@ mod tests {
         // Trajectory perfectly matching pi
         let traj = vec![0, 1, 0, 1, 0, 1];
         let pi = vec![0.5, 0.5];
-        let d = consumption_drift(&traj, &pi);
+        let d = consumption_drift(&traj, &pi).unwrap();
         assert!(d < 1e-12);
     }
 
@@ -949,7 +966,7 @@ mod tests {
         let current = vec![0.8, 0.2];
         let target = vec![0.5, 0.5];
         let cost = vec![1.0, 2.0];
-        let corr = control_correction(&current, &target, &cost);
+        let corr = control_correction(&current, &target, &cost).unwrap();
         assert!((corr[0] - (-0.3)).abs() < 1e-12);
         assert!((corr[1] - 0.6).abs() < 1e-12);
     }
@@ -958,7 +975,7 @@ mod tests {
     fn test_control_correction_zero_when_equal() {
         let d = vec![0.5, 0.5];
         let c = vec![1.0; 2];
-        let corr = control_correction(&d, &d, &c);
+        let corr = control_correction(&d, &d, &c).unwrap();
         for v in corr {
             assert!(v.abs() < 1e-12);
         }
@@ -969,7 +986,7 @@ mod tests {
         let alloc = vec![10.0, 20.0];
         let target = vec![1.0, 2.0];
         let cost = vec![1.0, 1.0];
-        let result = lqr_step(&alloc, &target, &cost, 0.5);
+        let result = lqr_step(&alloc, &target, &cost, 0.5).unwrap();
         assert!((result[0] - 5.5).abs() < 1e-10);
         assert!((result[1] - 11.0).abs() < 1e-10);
     }
@@ -979,7 +996,7 @@ mod tests {
         let alloc = vec![1.0];
         let target = vec![100.0];
         let cost = vec![10.0];
-        let result = lqr_step(&alloc, &target, &cost, 2.0);
+        let result = lqr_step(&alloc, &target, &cost, 2.0).unwrap();
         assert!(result[0] >= 0.0);
     }
 
@@ -988,14 +1005,14 @@ mod tests {
         // Single state with resource 42
         let pi = vec![1.0];
         let resources = vec![42.0];
-        assert!((predict_consumption(&pi, &resources) - 42.0).abs() < 1e-12);
+        assert!((predict_consumption(&pi, &resources).unwrap() - 42.0).abs() < 1e-12);
     }
 
     #[test]
     fn test_predict_consumption_mixed() {
         let pi = vec![0.5, 0.5];
         let resources = vec![10.0, 20.0];
-        assert!((predict_consumption(&pi, &resources) - 15.0).abs() < 1e-12);
+        assert!((predict_consumption(&pi, &resources).unwrap() - 15.0).abs() < 1e-12);
     }
 
     #[test]
@@ -1003,7 +1020,7 @@ mod tests {
         let alloc = vec![15.0];
         let pi = vec![1.0];
         let res = vec![15.0];
-        assert!(budget_adequacy(&alloc, &pi, &res).abs() < 1e-12);
+        assert!(budget_adequacy(&alloc, &pi, &res).unwrap().abs() < 1e-12);
     }
 
     #[test]
@@ -1011,20 +1028,20 @@ mod tests {
         let alloc = vec![10.0];
         let pi = vec![1.0];
         let res = vec![15.0];
-        assert!((budget_adequacy(&alloc, &pi, &res) - (-5.0)).abs() < 1e-12);
+        assert!((budget_adequacy(&alloc, &pi, &res).unwrap() - (-5.0)).abs() < 1e-12);
     }
 
     #[test]
     fn test_occupation_measure_single_state() {
         let traj = vec![0, 0, 0, 0];
-        let mu = occupation_measure(&traj, 1);
+        let mu = occupation_measure(&traj, 1).unwrap();
         assert!((mu[0] - 1.0).abs() < 1e-12);
     }
 
     #[test]
     fn test_occupation_measure_two_states() {
         let traj = vec![0, 1, 0, 1];
-        let mu = occupation_measure(&traj, 2);
+        let mu = occupation_measure(&traj, 2).unwrap();
         assert!((mu[0] - 0.5).abs() < 1e-12);
         assert!((mu[1] - 0.5).abs() < 1e-12);
     }
@@ -1035,7 +1052,7 @@ mod tests {
 
     #[test]
     fn test_wasserstein_three_state() {
-        let d = wasserstein_distance(&[0.2, 0.3, 0.5], &[0.5, 0.3, 0.2]);
+        let d = wasserstein_distance(&[0.2, 0.3, 0.5], &[0.5, 0.3, 0.2]).unwrap();
         // CDFs: 0.2 vs 0.5 diff=0.3; 0.5 vs 0.8 diff=0.3; 1.0 vs 1.0 diff=0.0
         assert!((d - 0.6).abs() < 1e-12);
     }
@@ -1054,12 +1071,12 @@ mod tests {
     fn test_double_simulate_advances_rng() {
         let mut mc = simple_ergodic_2();
         mc.seed(1234);
-        let _first = mc.simulate(0, 10);
+        let _first = mc.simulate(0, 10).unwrap();
         mc.seed(1234);
-        let second = mc.simulate(0, 10);
+        let second = mc.simulate(0, 10).unwrap();
         // same seed => same trajectory (important: seed resets rng)
         // We already tests this above. Here we just verify sequential calls differ.
-        let third = mc.simulate(0, 10);
+        let third = mc.simulate(0, 10).unwrap();
         // Should differ from second since rng advanced
         assert_ne!(second, third);
     }
@@ -1091,17 +1108,17 @@ mod tests {
         let f = vec![1.0, 100.0];
         let pi = vec![0.5, 0.5];
         // huge tolerance => should pass
-        assert!(ergodic_check(&traj, &f, &pi, 1e6));
+        assert!(ergodic_check(&traj, &f, &pi, 1e6).unwrap());
     }
 
     #[test]
     fn test_simulate_large_n() {
-        let mut mc = MarkovChain::from_flat(2, &[0.5, 0.5, 0.5, 0.5]);
+        let mut mc = MarkovChain::from_flat(2, &[0.5, 0.5, 0.5, 0.5]).unwrap();
         mc.seed(7);
-        let traj = mc.simulate(0, 1000);
+        let traj = mc.simulate(0, 1000).unwrap();
         assert_eq!(traj.len(), 1000);
         let count_0 = traj.iter().filter(|&&s| s == 0).count();
-        let count_1 = traj.iter().filter(|&&s| s == 1).count();
+        let _count_1 = traj.iter().filter(|&&s| s == 1).count();
         // roughly balanced
         let ratio = count_0 as f64 / 1000.0;
         assert!((ratio - 0.5).abs() < 0.15);
@@ -1116,7 +1133,7 @@ mod tests {
             0.25, 0.5, 0.25, // 1 -> 0,1,2
             0.25, 0.25, 0.5, // 2 -> 0,1,2
         ];
-        let mc = MarkovChain::from_flat(3, &flat);
+        let mc = MarkovChain::from_flat(3, &flat).unwrap();
         let pi = mc.stationary_distribution().unwrap();
         assert!((pi[0] - 1.0 / 3.0).abs() < 1e-6);
         assert!((pi[1] - 1.0 / 3.0).abs() < 1e-6);
