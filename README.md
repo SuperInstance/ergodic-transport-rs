@@ -23,7 +23,7 @@ let chain = MarkovChain::from_flat(2, &[0.7, 0.3, 0.4, 0.6]).expect("rows sum to
 let pi = chain.stationary_distribution().expect("one closed class");
 assert!((pi[0] - 4.0 / 7.0).abs() < 1e-12);
 assert!(chain.is_ergodic().0);
-assert_eq!(chain.mixing_time(0.05, 1000), Some(2));
+assert_eq!(chain.mixing_time(0.05, 1000), Some(3));
 ```
 
 ## Version history
