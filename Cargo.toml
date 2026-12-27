@@ -8,7 +8,7 @@ repository = "https://github.com/SuperInstance/ergodic-transport-rs"
 homepage = "https://github.com/SuperInstance/ergodic-transport-rs"
 documentation = "https://docs.rs/ergodic-transport"
 readme = "README.md"
-keywords = ["markov-chain", "ergodic", "stationary-distribution", "wasserstein", "mixing-time"]
+keywords = ["markov-chain", "ergodic", "stationary", "wasserstein", "mixing-time"]
 categories = ["mathematics", "science", "algorithms"]
 
 [dependencies]
