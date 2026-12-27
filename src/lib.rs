@@ -18,6 +18,7 @@
 //! - **`lqr_control`**: returns optimal budget allocation using a simple proportional
 //!   controller with non-negativity clamp.
 
+#![forbid(unsafe_code)]
 // Index-based loops are intrinsic to the matrix/array kernels below;
 // iterator rewrites would obscure the index mathematics.
 #![allow(clippy::needless_range_loop)]
@@ -545,6 +546,18 @@ fn gcd(a: i32, b: i32) -> i32 {
 // ===========================================================================
 // Tests
 // ===========================================================================
+
+impl MarkovChain {
+    /// Lego stud: worst row-sum deviation from 1.0 (0.0 = stochastic).
+    pub fn max_constraint_error(&self) -> f64 {
+        let mut worst = 0.0f64;
+        for i in 0..self.tm.n.min(MAX_STATES) {
+            let row: f64 = self.tm.data[i][..self.tm.n.min(MAX_STATES)].iter().sum();
+            worst = worst.max((row - 1.0).abs());
+        }
+        worst
+    }
+}
 
 #[cfg(test)]
 mod tests {
