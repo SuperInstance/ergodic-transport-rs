@@ -8,9 +8,25 @@
 
 ## Quick Start
 
+```toml
+[dependencies]
+ergodic-transport = "0.1.1"
+```
+
+```rust
+use ergodic_transport::MarkovChain;
+
+let mut chain = MarkovChain::from_flat(2, &[0.9, 0.1, 0.5, 0.5]);
+chain.seed(42);
+let pi = chain.stationary_distribution().unwrap();
+assert!((pi[0] - 5.0 / 6.0).abs() < 1e-9);
+let trajectory = chain.simulate(0, 100_000);
+```
+
+Run the proving-ground example (measured scale checks, deterministic seed):
+
 ```bash
-git clone https://github.com/SuperInstance/ergodic-transport-rs
-cd ergodic-transport-rs
+cargo run --release --example proving_ground
 ```
 
 ## About

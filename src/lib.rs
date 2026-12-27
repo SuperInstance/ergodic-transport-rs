@@ -18,7 +18,10 @@
 //! - **`lqr_control`**: returns optimal budget allocation using a simple proportional
 //!   controller with non-negativity clamp.
 
-use nalgebra::DMatrix;
+// Index-based loops are intrinsic to the matrix/array kernels below;
+// iterator rewrites would obscure the index mathematics.
+#![allow(clippy::needless_range_loop)]
+
 use rand::prelude::*;
 use rand::rngs::SmallRng;
 
@@ -241,7 +244,11 @@ impl MarkovChain {
             dist = new_dist;
 
             // TV distance
-            let tv: f64 = dist.iter().zip(&pi).map(|(a, b)| (a - b).abs()).sum::<f64>()
+            let tv: f64 = dist
+                .iter()
+                .zip(&pi)
+                .map(|(a, b)| (a - b).abs())
+                .sum::<f64>()
                 * 0.5;
             if tv < epsilon {
                 return Some(k + 1);
@@ -357,12 +364,7 @@ pub fn ergodic_ensemble_average(pi: &[f64], f: &[f64]) -> f64 {
 }
 
 /// Check ergodicity: `|time_avg - ensemble_avg| < tolerance`.
-pub fn ergodic_check(
-    trajectory: &[usize],
-    f: &[f64],
-    pi: &[f64],
-    tolerance: f64,
-) -> bool {
+pub fn ergodic_check(trajectory: &[usize], f: &[f64], pi: &[f64], tolerance: f64) -> bool {
     let ta = ergodic_time_average(trajectory, f);
     let ea = ergodic_ensemble_average(pi, f);
     (ta - ea).abs() < tolerance
@@ -421,11 +423,7 @@ pub fn consumption_drift(trajectory: &[usize], pi: &[f64]) -> f64 {
 }
 
 /// Control correction: `correction[i] = -(current_mu[i] - target_pi[i]) * cost[i]`.
-pub fn control_correction(
-    current_mu: &[f64],
-    target_pi: &[f64],
-    cost: &[f64],
-) -> Vec<f64> {
+pub fn control_correction(current_mu: &[f64], target_pi: &[f64], cost: &[f64]) -> Vec<f64> {
     let n = current_mu.len().min(target_pi.len()).min(cost.len());
     let mut corr = Vec::with_capacity(n);
     for i in 0..n {
@@ -438,12 +436,7 @@ pub fn control_correction(
 /// Simple LQR step: proportional controller.
 ///
 /// `result[i] = max(0, allocation[i] - gain * (allocation[i] - target[i] * cost[i]))`
-pub fn lqr_step(
-    allocation: &[f64],
-    target: &[f64],
-    cost: &[f64],
-    gain: f64,
-) -> Vec<f64> {
+pub fn lqr_step(allocation: &[f64], target: &[f64], cost: &[f64], gain: f64) -> Vec<f64> {
     let n = allocation.len().min(target.len()).min(cost.len());
     let mut result = Vec::with_capacity(n);
     for i in 0..n {
@@ -456,10 +449,7 @@ pub fn lqr_step(
 
 /// Predict long-run consumption: `∑ π_i · resources[i]`.
 pub fn predict_consumption(pi: &[f64], resources: &[f64]) -> f64 {
-    pi.iter()
-        .zip(resources)
-        .map(|(p, &r)| p * r)
-        .sum()
+    pi.iter().zip(resources).map(|(p, &r)| p * r).sum()
 }
 
 /// Budget adequacy: total allocated - predicted consumption.
@@ -559,7 +549,7 @@ fn gcd(a: i32, b: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::EPSILON;
+    use nalgebra::DMatrix;
 
     // ------------------------------------------------------------------
     // Helpers
@@ -784,10 +774,7 @@ mod tests {
     fn test_is_ergodic_periodic_3() {
         let mc = periodic_3();
         let (ok, _reason) = mc.is_ergodic();
-        assert!(
-            !ok,
-            "periodic/reducible chain should not be ergodic"
-        );
+        assert!(!ok, "periodic/reducible chain should not be ergodic");
     }
 
     // ------------------------------------------------------------------
@@ -1077,9 +1064,7 @@ mod tests {
         // Verify nalgebra can construct matrices from our data
         let n = 2_usize;
         let mc = simple_ergodic_2();
-        let flat: Vec<f64> = (0..n * n)
-            .map(|idx| mc.tm.data[idx / n][idx % n])
-            .collect();
+        let flat: Vec<f64> = (0..n * n).map(|idx| mc.tm.data[idx / n][idx % n]).collect();
         let m = DMatrix::from_row_slice(n, n, &flat);
         assert!((m[(0, 0)] - 0.7).abs() < 1e-12);
         assert!((m[(1, 1)] - 0.6).abs() < 1e-12);
@@ -1101,7 +1086,7 @@ mod tests {
         let traj = mc.simulate(0, 1000);
         assert_eq!(traj.len(), 1000);
         let count_0 = traj.iter().filter(|&&s| s == 0).count();
-        let count_1 = traj.iter().filter(|&&s| s == 1).count();
+        let _count_1 = traj.iter().filter(|&&s| s == 1).count();
         // roughly balanced
         let ratio = count_0 as f64 / 1000.0;
         assert!((ratio - 0.5).abs() < 0.15);
