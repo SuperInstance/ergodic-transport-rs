@@ -1,11 +1,10 @@
 [package]
 name = "ergodic-transport"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 description = "Ergodic theory for Markov chains: stationary distributions, mixing time, Birkhoff bounds, Wasserstein drift and consumption control"
 repository = "https://github.com/SuperInstance/ergodic-transport-rs"
-homepage = "https://github.com/SuperInstance/ergodic-transport-rs"
 documentation = "https://docs.rs/ergodic-transport"
 readme = "README.md"
 keywords = ["markov-chain", "ergodic", "stationary", "wasserstein", "mixing-time"]

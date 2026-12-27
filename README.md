@@ -10,7 +10,7 @@
 
 ```toml
 [dependencies]
-ergodic-transport = "0.1.1"
+ergodic-transport = "0.1.2"
 ```
 
 ```rust
@@ -43,6 +43,21 @@ Part of the [SuperInstance](https://github.com/SuperInstance) fleet ecosystem �
 - [📡 i2i-bottle-agent](https://github.com/SuperInstance/i2i-bottle-agent) — Inter-agent bottle protocol
 - [🧮 constraint-tminus-bridge](https://github.com/SuperInstance/constraint-tminus-bridge) — Constraint networks for agent alignment
 - [🎻 symphony-orchestrator](https://github.com/SuperInstance/symphony-orchestrator) — Full stack orchestrator
+
+## Limitations
+
+Chains are capped at `MAX_STATES = 64` states with dense `f64` matrices.
+`stationary_distribution` is power iteration, so convergence is geometric in
+the spectral gap and slow for near-periodic chains. `wasserstein_distance`
+is W1 for ordered states `0..n-1` only. Simulation uses a seeded `SmallRng`
+for reproducibility; it is not cryptographic randomness. `lqr_control` is a
+simple proportional controller with a non-negativity clamp, not a Riccati
+solver.
+
+## Related crates
+
+- [simulated-anneal](https://crates.io/crates/simulated-anneal) — Simulated annealing optimization framework with multiple temperature schedules and strategies
+- [heat-spectral](https://crates.io/crates/heat-spectral) — Heat diffusion on graphs — equilibration time, spectral filtering, Fiedler value
 
 ## License
 
