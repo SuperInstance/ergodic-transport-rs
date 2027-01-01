@@ -2,6 +2,7 @@
 //! mixing time, a bound on the error of a time average, simulation, and the
 //! 1-D Wasserstein distance between histograms.
 
+#![forbid(unsafe_code)]
 // Index loops read best for small fixed-size matrices.
 #![allow(clippy::needless_range_loop)]
 
@@ -575,9 +576,22 @@ fn gcd(a: i32, b: i32) -> i32 {
 // Tests
 // ===========================================================================
 
+impl MarkovChain {
+    /// Lego stud: worst row-sum deviation from 1.0 (0.0 = stochastic).
+    pub fn max_constraint_error(&self) -> f64 {
+        let mut worst = 0.0f64;
+        for i in 0..self.tm.n.min(MAX_STATES) {
+            let row: f64 = self.tm.data[i][..self.tm.n.min(MAX_STATES)].iter().sum();
+            worst = worst.max((row - 1.0).abs());
+        }
+        worst
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nalgebra::DMatrix;
 
     // ------------------------------------------------------------------
     // Helpers

@@ -1,11 +1,14 @@
 [package]
-license = "MIT"
 name = "ergodic-transport"
 version = "0.2.0"
 edition = "2021"
+license = "MIT"
 description = "Markov chains up to 64 states: stationary distribution, ergodicity, mixing time, error bounds, and 1-D Wasserstein distance"
 repository = "https://github.com/SuperInstance/ergodic-transport-rs"
+documentation = "https://docs.rs/ergodic-transport"
 readme = "README.md"
+keywords = ["markov-chain", "ergodic", "stationary", "wasserstein", "mixing-time"]
+categories = ["mathematics", "science", "algorithms"]
 exclude = ["AGENT.md", "memory/", "target/", ".github/"]
 
 [dependencies]
