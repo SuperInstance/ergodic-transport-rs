@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Where does the time go? · ergodic-transport</title>
+<meta name="description" content="Forecast where a random walk spends its time, then watch one. Runs the ergodic-transport Rust crate in your browser.">
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:#f4f6f5;--panel:#fff;--ink:#15211f;--soft:#56645f;--line:#d3dbd7;--sea:#0b6b63;--warn:#9a3b12;--sel:#e3efec;--c1:#2a78d6;--c2:#eb6834;--c3:#1baf7a}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1716;--panel:#16211f;--ink:#e6eeeb;--soft:#9db0aa;--line:#2b3a37;--sea:#5cc9bb;--warn:#f0a07a;--sel:#1e302d;--c1:#3987e5;--c2:#d95926;--c3:#199e70}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1080px;margin:0 auto;padding:32px 20px 64px}
+h1{font-size:28px;line-height:1.2;margin:0 0 8px;text-wrap:balance}
+h2{font-size:18px;margin:0 0 12px}
+p{max-width:65ch;margin:0 0 12px}
+a{color:var(--sea)}
+.soft{color:var(--soft)}
+label{display:block;font-size:14px}
+b,td,output{font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;height:32px;margin:0;accent-color:var(--sea)}
+input[type=range]:focus-visible{outline-offset:-2px}
+select,input[type=number]{font:inherit;min-height:44px;padding:0 8px;color:inherit;background:var(--panel);border:1px solid var(--soft);border-radius:6px}
+select{width:100%}
+button{font:inherit;min-height:44px;padding:0 16px;border:1px solid var(--sea);border-radius:6px;background:var(--sea);color:var(--bg);cursor:pointer}
+button.plain{background:none;color:var(--sea)}
+:focus-visible{outline:3px solid var(--sea);outline-offset:2px}
+.controls{display:grid;gap:12px 24px;align-items:end;margin:24px 0;padding:16px 0;border-block:1px solid var(--line)}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:end}
+.cols{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:32px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:10px 12px 10px 0;border-bottom:1px solid var(--line);vertical-align:top}
+thead th{font-size:14px;font-weight:600;color:var(--soft)}
+td small,th small{display:block;color:var(--soft);font-weight:400}
+.key{display:inline-block;width:20px;height:0;border-top:4px solid;margin-right:8px;vertical-align:middle}
+.end{margin-top:32px}
+#error{color:var(--warn)}
+@media(max-width:800px){.cols{grid-template-columns:minmax(0,1fr)}.controls{grid-template-columns:1fr!important}}
+.controls{grid-template-columns:repeat(3,minmax(0,1fr)) auto}
+#chances td,#chances th{padding:4px 8px 4px 0;vertical-align:middle}
+#chances input{width:100%;min-width:44px}
+#chances thead th{font-size:14px}
+#shares td:nth-child(2){width:45%;vertical-align:middle}
+#shares svg{display:block;width:100%;height:28px}
+.forecast{fill:var(--c1)}.walked{fill:var(--c2)}
+.box{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+#walk{display:flex;gap:2px;margin:0;padding:0;list-style:none}
+#walk li{flex:1;min-width:0;height:44px;display:flex;flex-direction:column}
+#walk i{flex:1;border-bottom:1px solid var(--line)}
+#walk i.here{background:var(--c2);border-radius:2px}
+#verdict{font-size:20px;line-height:1.35;margin:0 0 16px}
+.lanes{display:grid;grid-template-columns:auto 1fr;gap:12px;align-items:center}
+.lanes ul{list-style:none;margin:0;padding:0;font-size:14px;line-height:28px}
+#walk li{height:112px}
+@media(max-width:800px){#chances td,#chances th{padding-right:4px}#chances thead th,#chances tbody th{font-size:13px}#shares td:nth-child(2){width:34%}}
+</style>
+</head>
+<body>
+<main>
+<h1>Where does the time go?</h1>
+<p>Each hour a boat is in port, travelling, fishing or under repair. What it does next depends only on what it is doing now. From those chances alone, the crate forecasts how its time will be shared out. Then a random walk tries it.</p>
+<p id="error" role="alert"></p>
+<div class="controls">
+<label for="day">Example<select id="day"></select></label>
+<label for="from">Starts<select id="from"></select></label>
+<label for="steps">Walk for<select id="steps"><option value="24">a day</option><option value="168">a week</option><option value="8760" selected>a year</option><option value="87600">ten years</option></select></label>
+<button id="again">Walk again</button>
+</div>
+<p id="verdict" aria-live="polite"></p>
+<div class="cols">
+<section aria-labelledby="sh">
+<h2 id="sh">Share of the time</h2>
+<table id="shares">
+<thead><tr><th scope="col">Activity</th><td></td><th scope="col"><span class="box" style="background:var(--c1)"></span>Forecast</th><th scope="col"><span class="box" style="background:var(--c2)"></span>Walk</th></tr></thead>
+<tbody></tbody>
+</table>
+</section>
+<section aria-labelledby="ch">
+<h2 id="ch">Chances for the next hour</h2>
+<table id="chances"><thead></thead><tbody></tbody></table>
+<p class="soft" style="margin-top:12px">Each row is one activity now, each column one an hour later. A 6 is three times as likely as a 2. Change any of them.</p>
+</section>
+</div>
+<h2 class="end">The first 60 hours of the walk</h2>
+<div class="lanes"><ul id="lanes" aria-hidden="true"></ul><ol id="walk" role="img"></ol></div>
+<h2 class="end">What is running</h2>
+<p>The Rust crate <a href="https://github.com/SuperInstance/ergodic-transport-rs">ergodic-transport</a>, compiled to WebAssembly. <a href="https://github.com/SuperInstance/ergodic-transport-rs/blob/main/demo/src/lib.rs">The code that asks it</a> is short enough to copy. The numbers are made up for this page; they are not from a real boat.</p>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const svg = (tag, attrs, text) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
+let wasm;
+// Sends one question to the Rust code and reads back the answer, both as JSON.
+function ask(question) {
+  const bytes = new TextEncoder().encode(JSON.stringify(question));
+  const p = wasm.room(bytes.length);
+  new Uint8Array(wasm.memory.buffer, p, bytes.length).set(bytes);
+  const r = wasm.run(p, bytes.length);
+  const n = new DataView(wasm.memory.buffer).getUint32(r, true);
+  const out = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, r + 4, n));
+  wasm.give_back(r, n + 4);
+  return JSON.parse(out);
+}
+const NAMES = ['In port', 'Travelling', 'Fishing', 'Repairs'];
+const DAYS = {
+  "ordinary": {"name": "An ordinary season", "weights": [[8, 2, 0, 0], [2, 2, 5, 1], [0, 2, 8, 0], [4, 0, 0, 6]]},
+  "shuttle": {"name": "A shuttle that never rests", "weights": [[0, 1, 0, 0], [5, 0, 4, 1], [0, 1, 0, 0], [0, 1, 0, 0]]},
+  "trap": {"name": "Repairs that never end", "weights": [[8, 2, 0, 0], [2, 2, 5, 1], [0, 2, 8, 0], [0, 0, 0, 1]]},
+  "apart": {"name": "Two halves that never meet", "weights": [[7, 3, 0, 0], [4, 6, 0, 0], [0, 0, 5, 5], [0, 0, 2, 8]]}
+};
+let weights, seed = 1;
+const percent = x => x > 0 && x < .001 ? 'under 0.1%' : (x * 100).toFixed(1) + '%';
+function table() {
+  const head = el('tr'); head.append(el('th', 'Now'), ...NAMES.map(n => { const h = el('th', n); h.scope = 'col'; return h; })); $('chances').tHead.replaceChildren(head);
+  $('chances').tBodies[0].replaceChildren(...weights.map((row, i) => { const tr = el('tr'), th = el('th', NAMES[i]); th.scope = 'row'; tr.append(th, ...row.map((w, j) => {
+    const td = el('td'), b = el('input'); b.type = 'number'; b.min = 0; b.max = 99; b.step = 1; b.inputMode = 'numeric'; b.value = w; b.setAttribute('aria-label', `From ${NAMES[i]} to ${NAMES[j]}`);
+    b.oninput = () => { const v = Number(b.value); if (b.value !== '' && Number.isInteger(v) && v >= 0 && v <= 99) { weights[i][j] = v; draw(); } }; b.onblur = () => { b.value = weights[i][j]; }; td.append(b); return td; })); return tr; }));
+}
+function draw() {
+  const r = ask({ weights, start: +$('from').value, steps: +$('steps').value, seed });
+  $('error').textContent = r.error ? 'Every row needs at least one number above zero. The results below are from before that change.' : ''; if (r.error) return;
+  $('shares').tBodies[0].replaceChildren(...NAMES.map((n, i) => {
+    const tr = el('tr'), th = el('th', n), td = el('td'), s = svg('svg', { viewBox: '0 0 100 28', preserveAspectRatio: 'none', 'aria-hidden': 'true' }); th.scope = 'row';
+    if (r.predicted) s.append(svg('rect', { class: 'forecast', x: 0, y: 2, height: 11, width: r.predicted[i] * 100 })); s.append(svg('rect', { class: 'walked', x: 0, y: 15, height: 11, width: r.seen[i] * 100 }));
+    td.append(s); tr.append(th, td, el('td', r.predicted ? percent(r.predicted[i]) : 'none'), el('td', percent(r.seen[i]))); return tr; }));
+  const hours = n => n === 1 ? '1 hour' : n + ' hours', zero = r.predicted?.some(p => p === 0);
+  $('verdict').textContent = !r.predicted ? 'There is no single forecast: where the boat ends up depends on where it starts.'
+    : r.forgets_after == null && !r.ergodic ? 'The shares settle, but the boat keeps a fixed rhythm: the hour always tells you something about where it started.'
+    : r.forgets_after == null ? 'The shares settle, but only after more than 10,000 hours.'
+    : zero ? `In the long run the boat never comes back from ${NAMES.filter((_, i) => r.predicted[i] > 0).join(' and ').toLowerCase()}. After ${hours(r.forgets_after)} it is almost certainly there.`
+    : `After ${hours(r.forgets_after)}, it hardly matters where the boat started.`;
+  $('walk').replaceChildren(...r.walk.map(s => { const li = el('li'); li.append(...NAMES.map((_, i) => el('i', null, i === s ? 'here' : ''))); return li; }));
+  $('walk').setAttribute('aria-label', 'Hour by hour: ' + r.walk.map(s => NAMES[s]).join(', '));
+}
+$('day').oninput = () => { weights = structuredClone(DAYS[$('day').value].weights); table(); draw(); };
+$('from').oninput = $('steps').oninput = draw;
+$('again').onclick = () => { seed++; draw(); };
+function start() {
+  const fill = (id, list) => $(id).append(...list.map(([v, t]) => { const o = el('option', t); o.value = v; return o; }));
+  fill('day', Object.entries(DAYS).map(([k, d]) => [k, d.name])); fill('from', NAMES.map((n, i) => [i, n])); $('lanes').append(...NAMES.map(n => el('li', n)));
+  $('day').oninput();
+}
+try {
+  const code = await fetch('demo.wasm');
+  if (!code.ok) throw Error('demo.wasm');
+  wasm = (await WebAssembly.instantiate(await code.arrayBuffer())).instance.exports;
+  start();
+} catch (e) { $('error').textContent = 'The demo could not load. Reload the page to try again.'; console.error(e); }
+</script>
+</body>
+</html>

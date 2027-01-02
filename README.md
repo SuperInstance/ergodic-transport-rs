@@ -278,6 +278,9 @@ cargo fmt --all -- --check
 The proving-ground example runs measured scale checks with a deterministic
 seed; recorded results are in the repository docs.
 
+[demo/](demo/) is a page that runs the crate in a browser: set the chances, then compare the forecast
+with a random walk.
+
 ## Version history
 
 See [CHANGELOG.md](CHANGELOG.md). Current release: see crates.io.
