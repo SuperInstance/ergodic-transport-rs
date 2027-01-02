@@ -163,8 +163,9 @@ W1(μ, ν) = sum_i |F_μ(i) - F_ν(i)|
 ```
 
 where `F` are cumulative distribution functions. `wasserstein_distance`
-implements this over the shorter length; for genuine distributions the
-final term is zero (both CDFs reach 1). It returns `None` unless both
+implements this; the final term is zero, because both CDFs reach 1. It
+is a free function, `wasserstein_distance(mu: &[f64], nu: &[f64]) ->
+Option<f64>`. It returns `None` unless both
 inputs have the same length, are non-negative and sum to 1 — it will not
 silently zip two different-length lists, and it will not normalise your
 input for you. `consumption_drift` is `W1` between a trajectory's
@@ -236,8 +237,8 @@ drawn uniform value, the walk stays in place for that step.
 Every fallible entry point returns `Option`: `None` means the request was
 refused — a bad matrix, mismatched lengths, no single stationary
 distribution, a step cap exceeded — never a panic, a truncated result or
-`NaN`. Indexing `f` with a state outside its length still panics, and so
-does `MAX_STATES` overflow in `occupation_measure`.
+`NaN`. That includes a trajectory with a state that `f` has no entry for,
+and more than `MAX_STATES` states in `occupation_measure`.
 
 ## Complexity
 
@@ -255,7 +256,7 @@ Chains are capped at `MAX_STATES = 64` states with dense `f64` matrices.
 answer or `None`; it does not iterate, and it cannot produce a distribution
 for a chain with several closed classes. `wasserstein_distance` is W1 for
 ordered states `0..n-1` only. Simulation uses a seeded `SmallRng` for
-reproducibility; it is not cryptographic randomness. `lqr_control` is a
+reproducibility; it is not cryptographic randomness. `lqr_step` is a
 simple proportional controller with a non-negativity clamp, not a Riccati
 solver. `mixing_time` is checked for at most 100 000 steps, and
 `simulate` for at most `MAX_STEPS = 10_000_000` steps.
